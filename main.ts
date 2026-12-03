@@ -38,6 +38,19 @@ function fail(message: string): never {
   process.exit(1);
 }
 
+// The judge scores completeness in a fixed order — amounts, then timed
+// method, then variations, then tips — so the sections must appear in
+// exactly that order, each one present.
+function checkSectionsInOrder(recipe: string): void {
+  let cursor = -1;
+  for (const section of REQUIRED_SECTIONS) {
+    const at = recipe.indexOf(section);
+    if (at === -1) fail(`recipe is missing section ${section}`);
+    if (at <= cursor) fail(`sections out of order at ${section}`);
+    cursor = at;
+  }
+}
+
 function validate(recipe: string): void {
   // Gate: 1 to 1000 characters, not only white space.
   if (recipe.length < 1 || recipe.length > 1000) {
@@ -46,14 +59,22 @@ function validate(recipe: string): void {
   if (recipe.trim().length === 0) {
     fail("recipe is only white space");
   }
-  // Sections present and in order.
-  let cursor = -1;
-  for (const section of REQUIRED_SECTIONS) {
-    const at = recipe.indexOf(section);
-    if (at === -1) fail(`recipe is missing section ${section}`);
-    if (at <= cursor) fail(`sections out of order at ${section}`);
-    cursor = at;
+  // The gate counts characters, but the file is UTF-8: a multi-byte
+  // character could push the file past the cap even when .length fits,
+  // so the byte length must fit too.
+  if (Buffer.byteLength(recipe, "utf8") > 1000) {
+    fail(`recipe is ${Buffer.byteLength(recipe, "utf8")} bytes, must be 1-1000`);
   }
+  // No control characters other than newlines, and no leading or
+  // trailing blank line: the entry must start and end with real text.
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(recipe)) {
+    fail("recipe contains control characters");
+  }
+  if (recipe.startsWith("\n") || recipe.endsWith("\n")) {
+    fail("recipe must not start or end with a blank line");
+  }
+  // Sections present and in order (see checkSectionsInOrder).
+  checkSectionsInOrder(recipe);
   // Four numbered method steps, each with real content. Only the lines
   // inside the METHOD block count, so the numbered tips are not mistaken
   // for steps.
@@ -124,9 +145,14 @@ function main(): void {
   if (roundTrip !== RECIPE) {
     fail("entry.txt read-back does not match the recipe");
   }
-  if (Buffer.byteLength(roundTrip, "utf8") !== Buffer.byteLength(RECIPE, "utf8")) {
-    fail("entry.txt byte length mismatch");
+  // Determinism self-check: verify the bytes on disk a second way —
+  // a byte-level comparison, not just string equality — and re-run the
+  // full gate on the text as written, so a corrupt or truncated write
+  // fails loudly even if it happens to read back as a string.
+  if (Buffer.compare(Buffer.from(roundTrip, "utf8"), Buffer.from(RECIPE, "utf8")) !== 0) {
+    fail("entry.txt bytes differ from the recipe");
   }
+  validate(roundTrip);
 
   console.log(`wrote ${outPath} (${RECIPE.length} characters)`);
 }
